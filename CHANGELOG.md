@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.9.0](https://github.com/maful/inline/compare/v0.8.0...v0.9.0) (2026-12-04)
+
+
+### Features
+
+* add -d root directory flag ([#28](https://github.com/maful/inline/issues/28)) ([5fd68d9](https://github.com/maful/inline/commit/5fd68d93cc6e29d9fcfbc23592400c22ab016e23))
+* add -o/--only and -x/--except process selection ([#30](https://github.com/maful/inline/issues/30)) ([8636127](https://github.com/maful/inline/commit/86361270823efbcdcbd8849a990cdf279183e989))
+
 ## [0.8.0](https://github.com/maful/inline/compare/v0.7.1...v0.8.0) (2026-11-15)
 
 
