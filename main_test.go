@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
+	"flag"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -143,5 +145,75 @@ func TestRunReportsMissingProcfileDirectoryAsOpenError(t *testing.T) {
 	err := run(context.Background(), []string{"-f", missing}, &output, &output)
 	if err == nil || !strings.HasPrefix(err.Error(), "open ") {
 		t.Fatalf("run with missing Procfile directory error = %v, want open error", err)
+	}
+}
+
+func TestParseStartArgs(t *testing.T) {
+	tests := []struct {
+		name         string
+		args         []string
+		wantInclude  []string
+		wantExclude  []string
+		wantProcfile string
+		wantSet      bool
+	}{
+		{name: "no arguments", args: nil, wantProcfile: "Procfile"},
+		{name: "short only", args: []string{"-o", "web,worker"}, wantInclude: []string{"web", "worker"}, wantProcfile: "Procfile"},
+		{name: "long only repeated", args: []string{"--only", "web", "--only=js"}, wantInclude: []string{"web", "js"}, wantProcfile: "Procfile"},
+		{name: "short and long only combine", args: []string{"-o", "web", "--only", "js"}, wantInclude: []string{"web", "js"}, wantProcfile: "Procfile"},
+		{name: "repeated except", args: []string{"-x", "release", "--except", "worker"}, wantExclude: []string{"release", "worker"}, wantProcfile: "Procfile"},
+		{name: "comma except trims spaces", args: []string{"-x", "release, worker"}, wantExclude: []string{"release", "worker"}, wantProcfile: "Procfile"},
+		{name: "only, except and procfile", args: []string{"-o", "web,worker", "-f", "Procfile.dev", "-x", "worker"}, wantInclude: []string{"web", "worker"}, wantExclude: []string{"worker"}, wantProcfile: "Procfile.dev", wantSet: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var output bytes.Buffer
+			opts, err := parseStartArgs(test.args, &output)
+			if err != nil {
+				t.Fatalf("parseStartArgs: %v", err)
+			}
+			if got, want := strings.Join(opts.include, ","), strings.Join(test.wantInclude, ","); got != want {
+				t.Fatalf("include = %q, want %q", got, want)
+			}
+			if got, want := strings.Join(opts.exclude, ","), strings.Join(test.wantExclude, ","); got != want {
+				t.Fatalf("exclude = %q, want %q", got, want)
+			}
+			if opts.procfile != test.wantProcfile || opts.procfileSet != test.wantSet {
+				t.Fatalf("procfile = (%q, %v), want (%q, %v)", opts.procfile, opts.procfileSet, test.wantProcfile, test.wantSet)
+			}
+		})
+	}
+}
+
+func TestRunRejectsUnknownProcess(t *testing.T) {
+	procfilePath := filepath.Join(t.TempDir(), "Procfile")
+	if err := os.WriteFile(procfilePath, []byte("web: true\nworker: true\n"), 0o644); err != nil {
+		t.Fatalf("write Procfile: %v", err)
+	}
+	var output bytes.Buffer
+	err := run(context.Background(), []string{"-f", procfilePath, "-o", "wrker"}, &output, &output)
+	if err == nil || !strings.Contains(err.Error(), `unknown process "wrker" (Procfile has: web, worker)`) {
+		t.Fatalf("run with unknown process error = %v, want unknown process error", err)
+	}
+}
+
+func TestParseStartArgsRejectsPositionalNames(t *testing.T) {
+	var output bytes.Buffer
+	_, err := parseStartArgs([]string{"web"}, &output)
+	if err == nil || !strings.Contains(err.Error(), `unexpected argument "web"`) || !strings.Contains(err.Error(), "-o/--only") {
+		t.Fatalf("parseStartArgs with positional name error = %v, want hint about -o/--only", err)
+	}
+}
+
+func TestStartUsageListsEveryFlag(t *testing.T) {
+	var output bytes.Buffer
+	_, err := parseStartArgs([]string{"-h"}, &output)
+	if !errors.Is(err, flag.ErrHelp) {
+		t.Fatalf("parseStartArgs(-h) error = %v, want flag.ErrHelp", err)
+	}
+	for _, want := range []string{"-f path", "-d dir", "-o, --only names", "-x, --except names"} {
+		if !strings.Contains(output.String(), want) {
+			t.Fatalf("usage = %q, want it to contain %q", output.String(), want)
+		}
 	}
 }
