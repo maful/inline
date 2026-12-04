@@ -92,7 +92,16 @@ Use `-f` to load a differently named file:
 inline -f Procfile.dev
 ```
 
-Commands inherit the directory where Inline was launched. Change into the target project before starting Inline when its commands use relative paths.
+Commands run in the app root, which defaults to the directory containing the Procfile. `inline -f config/Procfile.dev` runs its commands in `config/`.
+
+Use `-d` to choose the app root explicitly. On its own, it also loads `Procfile` from that directory:
+
+```sh
+inline -d ../api                  # loads ../api/Procfile, runs commands in ../api
+inline -f Procfile.dev -d ../api  # loads ./Procfile.dev, runs commands in ../api
+```
+
+An explicit `-f` path is always relative to the directory where Inline was launched, not to `-d`. The header shows the app root, and the Git branch is read from it.
 
 To run Inline directly from this repository without installing it:
 

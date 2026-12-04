@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime/debug"
 	"strings"
 
@@ -47,32 +50,40 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 
 	flags := flag.NewFlagSet("inline", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	procfilePath := flags.String("f", "Procfile", "path to a Procfile")
+	procfileFlag := flags.String("f", "Procfile", "path to a Procfile; with -d alone, the Procfile in that directory")
+	rootFlag := flags.String("d", "", "app root directory where commands run (default: the Procfile's directory)")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
 	}
+	procfileSet := false
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "f" {
+			procfileSet = true
+		}
+	})
 
-	file, err := os.Open(*procfilePath)
+	procfilePath, root, err := resolvePaths(*procfileFlag, procfileSet, *rootFlag)
 	if err != nil {
-		return fmt.Errorf("open %s: %w", *procfilePath, err)
+		return err
+	}
+
+	file, err := os.Open(procfilePath)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", procfilePath, err)
 	}
 	defer file.Close()
 
 	processes, err := procfile.Parse(file)
 	if err != nil {
-		return fmt.Errorf("parse %s: %w", *procfilePath, err)
+		return fmt.Errorf("parse %s: %w", procfilePath, err)
 	}
-	workingDirectory, err := os.Getwd()
-	if err != nil {
-		return fmt.Errorf("get working directory: %w", err)
-	}
-	branch := currentGitBranch(ctx, workingDirectory)
+	branch := currentGitBranch(ctx, root)
 
-	supervisor := process.NewSupervisor(processes)
-	model := ui.New(processes, supervisor, *procfilePath, workingDirectory, branch, displayVersion(currentVersion()))
+	supervisor := process.NewSupervisor(processes, root)
+	model := ui.New(processes, supervisor, procfilePath, root, branch, displayVersion(currentVersion()))
 	program := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseCellMotion())
 
 	if _, err := program.Run(); err != nil {
@@ -81,6 +92,44 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	supervisor.StopAll()
 	return nil
+}
+
+// resolvePaths decides which Procfile to load and which directory its commands
+// run in, following Foreman: -d alone loads ROOT/Procfile, and without -d the
+// root is the directory containing the Procfile. An explicit -f is resolved
+// against the launch directory, not the root. The returned Procfile path keeps
+// the user's spelling for display; the root is absolute.
+func resolvePaths(procfileFlag string, procfileSet bool, rootFlag string) (procfilePath, root string, err error) {
+	procfilePath = procfileFlag
+	if rootFlag != "" && !procfileSet {
+		procfilePath = filepath.Join(rootFlag, "Procfile")
+	}
+
+	requested := rootFlag
+	if requested == "" {
+		requested = filepath.Dir(procfilePath)
+	}
+	root, err = filepath.Abs(requested)
+	if err != nil {
+		return "", "", fmt.Errorf("resolve root %s: %w", requested, err)
+	}
+	if rootFlag == "" {
+		// The root is the Procfile's own directory; opening the Procfile
+		// reports a missing path more clearly than a root check would.
+		return procfilePath, root, nil
+	}
+	info, err := os.Stat(root)
+	if err != nil {
+		var pathErr *fs.PathError
+		if errors.As(err, &pathErr) {
+			err = pathErr.Err
+		}
+		return "", "", fmt.Errorf("root %s: %w", root, err)
+	}
+	if !info.IsDir() {
+		return "", "", fmt.Errorf("root %s: not a directory", root)
+	}
+	return procfilePath, root, nil
 }
 
 func currentGitBranch(ctx context.Context, workingDirectory string) string {
