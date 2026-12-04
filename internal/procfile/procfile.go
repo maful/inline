@@ -47,3 +47,52 @@ func Parse(r io.Reader) ([]Process, error) {
 	}
 	return processes, nil
 }
+
+// Select returns the processes to run, in Procfile order. An empty include
+// list selects every process; exclude then removes names from that set.
+// Unknown names are errors so a typo never silently skips a process.
+func Select(all []Process, include, exclude []string) ([]Process, error) {
+	known := make(map[string]bool, len(all))
+	for _, process := range all {
+		known[process.Name] = true
+	}
+	for _, names := range [][]string{include, exclude} {
+		for _, name := range names {
+			if !known[name] {
+				return nil, fmt.Errorf("unknown process %q (Procfile has: %s)", name, processNames(all))
+			}
+		}
+	}
+
+	included := make(map[string]bool, len(include))
+	for _, name := range include {
+		included[name] = true
+	}
+	excluded := make(map[string]bool, len(exclude))
+	for _, name := range exclude {
+		excluded[name] = true
+	}
+
+	selected := make([]Process, 0, len(all))
+	for _, process := range all {
+		if len(include) > 0 && !included[process.Name] {
+			continue
+		}
+		if excluded[process.Name] {
+			continue
+		}
+		selected = append(selected, process)
+	}
+	if len(selected) == 0 {
+		return nil, fmt.Errorf("no processes selected")
+	}
+	return selected, nil
+}
+
+func processNames(processes []Process) string {
+	names := make([]string, 0, len(processes))
+	for _, process := range processes {
+		names = append(names, process.Name)
+	}
+	return strings.Join(names, ", ")
+}

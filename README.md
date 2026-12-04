@@ -103,6 +103,17 @@ inline -f Procfile.dev -d ../api  # loads ./Procfile.dev, runs commands in ../ap
 
 An explicit `-f` path is always relative to the directory where Inline was launched, not to `-d`. The header shows the app root, and the Git branch is read from it.
 
+Use `-o` (`--only`) to run some processes, and `-x` (`--except`) to skip some:
+
+```sh
+inline -o web,worker              # only web and worker
+inline -x release                 # everything except release
+inline --except release,worker    # -x release -x worker works too
+inline -o web,worker -x worker    # --only first, then --except removes: runs web
+```
+
+Processes keep their Procfile order. A name that isn't in the Procfile is an error, so a typo never skips a process silently.
+
 To run Inline directly from this repository without installing it:
 
 ```sh

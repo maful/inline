@@ -28,6 +28,9 @@ var (
 
 func main() {
 	if err := run(context.Background(), os.Args[1:], os.Stdout, os.Stderr); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return // -h already printed the usage
+		}
 		fatal("%v", err)
 	}
 }
@@ -48,24 +51,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 	}
 
-	flags := flag.NewFlagSet("inline", flag.ContinueOnError)
-	flags.SetOutput(stderr)
-	procfileFlag := flags.String("f", "Procfile", "path to a Procfile; with -d alone, the Procfile in that directory")
-	rootFlag := flags.String("d", "", "app root directory where commands run (default: the Procfile's directory)")
-	if err := flags.Parse(args); err != nil {
+	opts, err := parseStartArgs(args, stderr)
+	if err != nil {
 		return err
 	}
-	if flags.NArg() != 0 {
-		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
-	}
-	procfileSet := false
-	flags.Visit(func(f *flag.Flag) {
-		if f.Name == "f" {
-			procfileSet = true
-		}
-	})
 
-	procfilePath, root, err := resolvePaths(*procfileFlag, procfileSet, *rootFlag)
+	procfilePath, root, err := resolvePaths(opts.procfile, opts.procfileSet, opts.root)
 	if err != nil {
 		return err
 	}
@@ -80,6 +71,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("parse %s: %w", procfilePath, err)
 	}
+	processes, err = procfile.Select(processes, opts.include, opts.exclude)
+	if err != nil {
+		return err
+	}
 	branch := currentGitBranch(ctx, root)
 
 	supervisor := process.NewSupervisor(processes, root)
@@ -92,6 +87,80 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	supervisor.StopAll()
 	return nil
+}
+
+type startOptions struct {
+	procfile    string
+	procfileSet bool
+	root        string
+	include     []string
+	exclude     []string
+}
+
+// nameList is a repeatable flag that also accepts comma-separated names, so
+// -x a -x b and -x a,b mean the same thing.
+type nameList []string
+
+func (l *nameList) String() string { return strings.Join(*l, ",") }
+
+func (l *nameList) Set(value string) error {
+	for _, name := range strings.Split(value, ",") {
+		if name = strings.TrimSpace(name); name != "" {
+			*l = append(*l, name)
+		}
+	}
+	return nil
+}
+
+// startUsage is written by hand so each flag's short and long names share one
+// line; the default flag usage would list -o and -only as separate flags.
+const startUsage = `Usage:
+  inline [flags]
+  inline version [--short]
+  inline update
+
+Flags:
+  -f path              Procfile to load (default "Procfile"; with -d alone, the Procfile in that directory)
+  -d dir               app root directory where commands run (default: the Procfile's directory)
+  -o, --only names     run only these processes; comma-separate or repeat for more
+  -x, --except names   skip these processes; comma-separate or repeat for more
+`
+
+// parseStartArgs reads the flags for starting inline. Process selection uses
+// flags rather than positional names, so a process can never collide with a
+// subcommand such as version or update.
+func parseStartArgs(args []string, stderr io.Writer) (startOptions, error) {
+	flags := flag.NewFlagSet("inline", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	flags.Usage = func() { fmt.Fprint(flags.Output(), startUsage) }
+	procfileFlag := flags.String("f", "Procfile", "path to a Procfile; with -d alone, the Procfile in that directory")
+	rootFlag := flags.String("d", "", "app root directory where commands run (default: the Procfile's directory)")
+	var include, exclude nameList
+	for _, name := range []string{"o", "only"} {
+		flags.Var(&include, name, "run only this process; repeat or comma-separate for more")
+	}
+	for _, name := range []string{"x", "except"} {
+		flags.Var(&exclude, name, "skip this process; repeat or comma-separate for more")
+	}
+	if err := flags.Parse(args); err != nil {
+		return startOptions{}, err
+	}
+	if flags.NArg() != 0 {
+		return startOptions{}, fmt.Errorf("unexpected argument %q (select processes with -o/--only or -x/--except)", flags.Arg(0))
+	}
+
+	opts := startOptions{
+		procfile: *procfileFlag,
+		root:     *rootFlag,
+		include:  include,
+		exclude:  exclude,
+	}
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "f" {
+			opts.procfileSet = true
+		}
+	})
+	return opts, nil
 }
 
 // resolvePaths decides which Procfile to load and which directory its commands
