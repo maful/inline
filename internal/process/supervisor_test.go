@@ -46,6 +46,48 @@ func TestSupervisorCapturesOutputAndExit(t *testing.T) {
 	}
 }
 
+func TestSupervisorRunsCommandsInDir(t *testing.T) {
+	dir := t.TempDir()
+	want, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatalf("resolve temp dir: %v", err)
+	}
+	supervisor := newSupervisor([]procfile.Process{{Name: "where", Command: "pwd -P; printf '%s\\n' \"$PWD\""}}, "/bin/sh", false)
+	supervisor.dir = dir
+	supervisor.StartAll()
+	t.Cleanup(supervisor.StopAll)
+
+	deadline := time.After(3 * time.Second)
+	var lines []string
+	for {
+		select {
+		case event := <-supervisor.Events():
+			if event.Line != "" {
+				lines = append(lines, event.Line)
+			}
+			if event.State == Failed {
+				t.Fatalf("process failed: %v", event.Err)
+			}
+			if event.State == Exited {
+				if len(lines) < 2 {
+					t.Fatalf("output = %q, want physical directory and $PWD", lines)
+				}
+				if lines[0] != want {
+					t.Fatalf("pwd -P = %q, want %q", lines[0], want)
+				}
+				// Shells may canonicalize $PWD, so compare resolved paths.
+				gotPWD, err := filepath.EvalSymlinks(lines[1])
+				if err != nil || gotPWD != want {
+					t.Fatalf("$PWD = %q, want it to resolve to %q", lines[1], want)
+				}
+				return
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for process to exit")
+		}
+	}
+}
+
 func TestReadOutputLinesTruncatesAndContinues(t *testing.T) {
 	input := strings.Repeat("a", MaxOutputLineBytes+1024) + "\nafter\r\npartial"
 	var lines []string
@@ -495,8 +537,11 @@ func TestRestartStartsExitedProcess(t *testing.T) {
 func TestNewSupervisorUsesInteractiveUserShell(t *testing.T) {
 	t.Setenv("SHELL", "/bin/zsh")
 
-	supervisor := NewSupervisor([]procfile.Process{{Name: "alias", Command: "wngrok localhost:4242"}})
+	supervisor := NewSupervisor([]procfile.Process{{Name: "alias", Command: "wngrok localhost:4242"}}, "/srv/app")
 	command := supervisor.buildCommand("wngrok localhost:4242")
+	if command.Dir != "/srv/app" {
+		t.Fatalf("command dir = %q, want /srv/app", command.Dir)
+	}
 	if command.Path != "/bin/zsh" {
 		t.Fatalf("command path = %q, want /bin/zsh", command.Path)
 	}

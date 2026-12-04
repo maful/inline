@@ -89,14 +89,20 @@ type Supervisor struct {
 	stopped     chan struct{}
 	shell       string
 	interactive bool
+	// dir is the working directory for every command; empty inherits
+	// Inline's own working directory.
+	dir string
 }
 
-func NewSupervisor(definitions []procfile.Process) *Supervisor {
+// NewSupervisor manages definitions, running each command in dir.
+func NewSupervisor(definitions []procfile.Process, dir string) *Supervisor {
 	shell := os.Getenv("SHELL")
 	if shell == "" {
 		shell = "/bin/sh"
 	}
-	return newSupervisor(definitions, shell, true)
+	supervisor := newSupervisor(definitions, shell, true)
+	supervisor.dir = dir
+	return supervisor
 }
 
 func newSupervisor(definitions []procfile.Process, shell string, interactive bool) *Supervisor {
@@ -225,7 +231,9 @@ func (s *Supervisor) buildCommand(script string) *exec.Cmd {
 	if s.interactive {
 		flag = "-ic"
 	}
-	return exec.Command(s.shell, flag, script)
+	command := exec.Command(s.shell, flag, script)
+	command.Dir = s.dir
+	return command
 }
 
 func (s *Supervisor) observe(index int, generation uint64, command *exec.Cmd, reader *os.File, writer *os.File) {

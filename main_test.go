@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -73,5 +75,73 @@ func TestUpdateUsesInstallationChannel(t *testing.T) {
 				t.Fatalf("update output = %q, want it to contain %q", output.String(), test.want)
 			}
 		})
+	}
+}
+
+func TestResolvePaths(t *testing.T) {
+	launch := t.TempDir()
+	for _, dir := range []string{"config", "app"} {
+		if err := os.Mkdir(filepath.Join(launch, dir), 0o755); err != nil {
+			t.Fatalf("create %s: %v", dir, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(launch, "notadir"), nil, 0o644); err != nil {
+		t.Fatalf("create file: %v", err)
+	}
+	t.Chdir(launch)
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("get working directory: %v", err)
+	}
+
+	tests := []struct {
+		name         string
+		procfile     string
+		procfileSet  bool
+		root         string
+		wantProcfile string
+		wantRoot     string
+	}{
+		{name: "defaults", procfile: "Procfile", wantProcfile: "Procfile", wantRoot: cwd},
+		{name: "procfile elsewhere sets root", procfile: "config/Procfile.dev", procfileSet: true, wantProcfile: "config/Procfile.dev", wantRoot: filepath.Join(cwd, "config")},
+		{name: "root alone loads its Procfile", procfile: "Procfile", root: "app", wantProcfile: filepath.Join("app", "Procfile"), wantRoot: filepath.Join(cwd, "app")},
+		{name: "explicit procfile and root are independent", procfile: "config/Procfile.dev", procfileSet: true, root: "app", wantProcfile: "config/Procfile.dev", wantRoot: filepath.Join(cwd, "app")},
+		{name: "explicit default procfile with root", procfile: "Procfile", procfileSet: true, root: "app", wantProcfile: "Procfile", wantRoot: filepath.Join(cwd, "app")},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			gotProcfile, gotRoot, err := resolvePaths(test.procfile, test.procfileSet, test.root)
+			if err != nil {
+				t.Fatalf("resolvePaths: %v", err)
+			}
+			if gotProcfile != test.wantProcfile || gotRoot != test.wantRoot {
+				t.Fatalf("resolvePaths() = (%q, %q), want (%q, %q)", gotProcfile, gotRoot, test.wantProcfile, test.wantRoot)
+			}
+		})
+	}
+
+	for _, root := range []string{"missing", "notadir"} {
+		t.Run("rejects "+root, func(t *testing.T) {
+			if _, _, err := resolvePaths("Procfile", false, root); err == nil {
+				t.Fatalf("resolvePaths with root %q succeeded, want error", root)
+			}
+		})
+	}
+}
+
+func TestRunRejectsMissingRoot(t *testing.T) {
+	var output bytes.Buffer
+	err := run(context.Background(), []string{"-d", filepath.Join(t.TempDir(), "missing")}, &output, &output)
+	if err == nil || !strings.Contains(err.Error(), "root ") {
+		t.Fatalf("run with missing root error = %v, want root error", err)
+	}
+}
+
+func TestRunReportsMissingProcfileDirectoryAsOpenError(t *testing.T) {
+	var output bytes.Buffer
+	missing := filepath.Join(t.TempDir(), "missing", "Procfile")
+	err := run(context.Background(), []string{"-f", missing}, &output, &output)
+	if err == nil || !strings.HasPrefix(err.Error(), "open ") {
+		t.Fatalf("run with missing Procfile directory error = %v, want open error", err)
 	}
 }
