@@ -114,6 +114,23 @@ inline -o web,worker -x worker    # --only first, then --except removes: runs we
 
 Processes keep their Procfile order. A name that isn't in the Procfile is an error, so a typo never skips a process silently.
 
+Each process gets its own `$PORT`, so a Procfile written for Foreman or Heroku works unchanged:
+
+```
+web: bin/rails server -p $PORT
+api: node server.js
+```
+
+The first process in the Procfile gets the base port and each next one gets 100 more: with the default base, `web` gets 5100 and `api` 5200. Ports follow the Procfile, not the selection, so `-x web` still runs `api` on 5200, and a restart keeps the same port.
+
+```sh
+inline -p 3000                    # web on 3000, api on 3100
+PORT=8000 inline                  # an exported $PORT becomes the base
+inline -N                         # --no-port: leave $PORT as Inline found it
+```
+
+The base is `-p` (`--port`) if given, else the `$PORT` Inline was started with, else 5100. Inline skips 5000, Foreman's default, because macOS uses it for AirPlay Receiver. Commands run through your interactive shell, so a `PORT` exported by your shell startup files overrides the assigned one.
+
 To run Inline directly from this repository without installing it:
 
 ```sh

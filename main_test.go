@@ -211,9 +211,84 @@ func TestStartUsageListsEveryFlag(t *testing.T) {
 	if !errors.Is(err, flag.ErrHelp) {
 		t.Fatalf("parseStartArgs(-h) error = %v, want flag.ErrHelp", err)
 	}
-	for _, want := range []string{"-f path", "-d dir", "-o, --only names", "-x, --except names"} {
+	for _, want := range []string{"-f path", "-d dir", "-o, --only names", "-x, --except names", "-p, --port base", "-N, --no-port"} {
 		if !strings.Contains(output.String(), want) {
 			t.Fatalf("usage = %q, want it to contain %q", output.String(), want)
 		}
+	}
+}
+
+func TestParseStartArgsPort(t *testing.T) {
+	tests := []struct {
+		name        string
+		args        []string
+		wantPort    int
+		wantPortSet bool
+		wantNoPort  bool
+	}{
+		{name: "default", args: nil},
+		{name: "short port", args: []string{"-p", "3000"}, wantPort: 3000, wantPortSet: true},
+		{name: "long port", args: []string{"--port=3000"}, wantPort: 3000, wantPortSet: true},
+		{name: "short no-port", args: []string{"-N"}, wantNoPort: true},
+		{name: "long no-port", args: []string{"--no-port"}, wantNoPort: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var output bytes.Buffer
+			opts, err := parseStartArgs(test.args, &output)
+			if err != nil {
+				t.Fatalf("parseStartArgs: %v", err)
+			}
+			if opts.port != test.wantPort || opts.portSet != test.wantPortSet || opts.noPort != test.wantNoPort {
+				t.Fatalf("port options = (%d, %v, %v), want (%d, %v, %v)", opts.port, opts.portSet, opts.noPort, test.wantPort, test.wantPortSet, test.wantNoPort)
+			}
+		})
+	}
+}
+
+func TestParseStartArgsRejectsPortWithNoPort(t *testing.T) {
+	var output bytes.Buffer
+	_, err := parseStartArgs([]string{"-p", "3000", "-N"}, &output)
+	if err == nil || !strings.Contains(err.Error(), "cannot be used together") {
+		t.Fatalf("parseStartArgs(-p -N) error = %v, want conflict error", err)
+	}
+}
+
+func TestResolvePortBase(t *testing.T) {
+	tests := []struct {
+		name     string
+		flagPort int
+		flagSet  bool
+		env      string
+		want     int
+	}{
+		{name: "default", want: defaultPortBase},
+		{name: "env sets base", env: "8000", want: 8000},
+		{name: "flag beats env", flagPort: 3000, flagSet: true, env: "8000", want: 3000},
+		{name: "blank env uses default", env: " ", want: defaultPortBase},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := resolvePortBase(test.flagPort, test.flagSet, test.env)
+			if err != nil || got != test.want {
+				t.Fatalf("resolvePortBase() = (%d, %v), want %d", got, err, test.want)
+			}
+		})
+	}
+
+	if _, err := resolvePortBase(0, false, "web"); err == nil || !strings.Contains(err.Error(), `$PORT "web" is not a port number`) {
+		t.Fatalf("resolvePortBase with bad $PORT error = %v, want parse error", err)
+	}
+}
+
+func TestRunRejectsPortOutOfRange(t *testing.T) {
+	procfilePath := filepath.Join(t.TempDir(), "Procfile")
+	if err := os.WriteFile(procfilePath, []byte("web: true\nworker: true\n"), 0o644); err != nil {
+		t.Fatalf("write Procfile: %v", err)
+	}
+	var output bytes.Buffer
+	err := run(context.Background(), []string{"-f", procfilePath, "-p", "65500"}, &output, &output)
+	if err == nil || !strings.Contains(err.Error(), `port 65600 for "worker" is out of range`) {
+		t.Fatalf("run with overflowing port error = %v, want out of range error", err)
 	}
 }

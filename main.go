@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime/debug"
+	"strconv"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -71,6 +72,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("parse %s: %w", procfilePath, err)
 	}
+	if !opts.noPort {
+		base, err := resolvePortBase(opts.port, opts.portSet, os.Getenv("PORT"))
+		if err != nil {
+			return err
+		}
+		// Ports follow the full Procfile, so -o and -x never move them.
+		if err := procfile.AssignPorts(processes, base); err != nil {
+			return err
+		}
+	}
 	processes, err = procfile.Select(processes, opts.include, opts.exclude)
 	if err != nil {
 		return err
@@ -95,6 +106,29 @@ type startOptions struct {
 	root        string
 	include     []string
 	exclude     []string
+	port        int
+	portSet     bool
+	noPort      bool
+}
+
+// defaultPortBase is the first process's $PORT when neither -p nor $PORT is
+// set. Foreman's 5000 is taken by AirPlay Receiver on macOS.
+const defaultPortBase = 5100
+
+// resolvePortBase picks the first process's port: -p, then the $PORT Inline
+// was started with (as Foreman does), then defaultPortBase.
+func resolvePortBase(flagPort int, flagSet bool, envPort string) (int, error) {
+	if flagSet {
+		return flagPort, nil
+	}
+	if envPort = strings.TrimSpace(envPort); envPort == "" {
+		return defaultPortBase, nil
+	}
+	port, err := strconv.Atoi(envPort)
+	if err != nil {
+		return 0, fmt.Errorf("$PORT %q is not a port number (set a base with -p, or turn ports off with -N)", envPort)
+	}
+	return port, nil
 }
 
 // nameList is a repeatable flag that also accepts comma-separated names, so
@@ -124,6 +158,8 @@ Flags:
   -d dir               app root directory where commands run (default: the Procfile's directory)
   -o, --only names     run only these processes; comma-separate or repeat for more
   -x, --except names   skip these processes; comma-separate or repeat for more
+  -p, --port base      $PORT for the first process, +100 for each next one (default: $PORT, else 5100)
+  -N, --no-port        don't set $PORT; processes inherit Inline's environment
 `
 
 // parseStartArgs reads the flags for starting inline. Process selection uses
@@ -142,6 +178,14 @@ func parseStartArgs(args []string, stderr io.Writer) (startOptions, error) {
 	for _, name := range []string{"x", "except"} {
 		flags.Var(&exclude, name, "skip this process; repeat or comma-separate for more")
 	}
+	var port int
+	var noPort bool
+	for _, name := range []string{"p", "port"} {
+		flags.IntVar(&port, name, 0, "$PORT for the first process, +100 for each next one")
+	}
+	for _, name := range []string{"N", "no-port"} {
+		flags.BoolVar(&noPort, name, false, "don't set $PORT")
+	}
 	if err := flags.Parse(args); err != nil {
 		return startOptions{}, err
 	}
@@ -154,12 +198,20 @@ func parseStartArgs(args []string, stderr io.Writer) (startOptions, error) {
 		root:     *rootFlag,
 		include:  include,
 		exclude:  exclude,
+		port:     port,
+		noPort:   noPort,
 	}
 	flags.Visit(func(f *flag.Flag) {
-		if f.Name == "f" {
+		switch f.Name {
+		case "f":
 			opts.procfileSet = true
+		case "p", "port":
+			opts.portSet = true
 		}
 	})
+	if opts.portSet && opts.noPort {
+		return startOptions{}, fmt.Errorf("-p/--port and -N/--no-port cannot be used together")
+	}
 	return opts, nil
 }
 

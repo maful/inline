@@ -94,3 +94,45 @@ func TestSelect(t *testing.T) {
 		})
 	}
 }
+
+func TestAssignPortsFollowsProcfileOrder(t *testing.T) {
+	all := []Process{{Name: "web"}, {Name: "js"}, {Name: "worker"}}
+	if err := AssignPorts(all, 5100); err != nil {
+		t.Fatalf("AssignPorts: %v", err)
+	}
+	for index, want := range []int{5100, 5200, 5300} {
+		if all[index].Port != want {
+			t.Fatalf("%s port = %d, want %d", all[index].Name, all[index].Port, want)
+		}
+	}
+
+	// Selection keeps each process's port, so skipping one shifts nothing.
+	selected, err := Select(all, nil, []string{"js"})
+	if err != nil {
+		t.Fatalf("Select: %v", err)
+	}
+	if selected[1].Name != "worker" || selected[1].Port != 5300 {
+		t.Fatalf("selected[1] = %#v, want worker on 5300", selected[1])
+	}
+}
+
+func TestAssignPortsRejectsOutOfRange(t *testing.T) {
+	tests := []struct {
+		name string
+		base int
+		want string
+	}{
+		{name: "zero base", base: 0, want: "port 0 out of range"},
+		{name: "base too high", base: 70000, want: "port 70000 out of range"},
+		{name: "last process overflows", base: 65500, want: `port 65700 for "worker" is out of range`},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			all := []Process{{Name: "web"}, {Name: "js"}, {Name: "worker"}}
+			err := AssignPorts(all, test.base)
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("AssignPorts(%d) error = %v, want %q", test.base, err, test.want)
+			}
+		})
+	}
+}
