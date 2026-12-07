@@ -88,6 +88,47 @@ func TestSupervisorRunsCommandsInDir(t *testing.T) {
 	}
 }
 
+func TestSupervisorSetsPort(t *testing.T) {
+	t.Setenv("PORT", "9999")
+	tests := []struct {
+		name string
+		port int
+		want string
+	}{
+		{name: "assigned port replaces inherited", port: 5200, want: "5200"},
+		{name: "no port keeps inherited", port: 0, want: "9999"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			supervisor := newSupervisor([]procfile.Process{{Name: "port", Command: `printf '%s\n' "$PORT"`, Port: test.port}}, "/bin/sh", false)
+			supervisor.StartAll()
+			t.Cleanup(supervisor.StopAll)
+
+			deadline := time.After(3 * time.Second)
+			var lines []string
+			for {
+				select {
+				case event := <-supervisor.Events():
+					if event.Line != "" {
+						lines = append(lines, event.Line)
+					}
+					if event.State == Failed {
+						t.Fatalf("process failed: %v", event.Err)
+					}
+					if event.State == Exited {
+						if len(lines) != 1 || lines[0] != test.want {
+							t.Fatalf("$PORT output = %q, want %q", lines, test.want)
+						}
+						return
+					}
+				case <-deadline:
+					t.Fatal("timed out waiting for process to exit")
+				}
+			}
+		})
+	}
+}
+
 func TestReadOutputLinesTruncatesAndContinues(t *testing.T) {
 	input := strings.Repeat("a", MaxOutputLineBytes+1024) + "\nafter\r\npartial"
 	var lines []string
@@ -538,7 +579,7 @@ func TestNewSupervisorUsesInteractiveUserShell(t *testing.T) {
 	t.Setenv("SHELL", "/bin/zsh")
 
 	supervisor := NewSupervisor([]procfile.Process{{Name: "alias", Command: "wngrok localhost:4242"}}, "/srv/app")
-	command := supervisor.buildCommand("wngrok localhost:4242")
+	command := supervisor.buildCommand(procfile.Process{Command: "wngrok localhost:4242"})
 	if command.Dir != "/srv/app" {
 		t.Fatalf("command dir = %q, want /srv/app", command.Dir)
 	}

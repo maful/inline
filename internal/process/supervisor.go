@@ -169,7 +169,7 @@ func (s *Supervisor) startLocked(index int, definition procfile.Process, restart
 	}
 	item.mu.Unlock()
 
-	command := s.buildCommand(definition.Command)
+	command := s.buildCommand(definition)
 	// Interactive shells try to access their controlling terminal for job
 	// control. Because each managed command runs in the background, that can
 	// suspend the shell with SIGTTOU before the Procfile command starts. A new
@@ -226,13 +226,18 @@ func (s *Supervisor) startLocked(index int, definition procfile.Process, restart
 	go s.observe(index, generation, command, reader, writer)
 }
 
-func (s *Supervisor) buildCommand(script string) *exec.Cmd {
+func (s *Supervisor) buildCommand(definition procfile.Process) *exec.Cmd {
 	flag := "-c"
 	if s.interactive {
 		flag = "-ic"
 	}
-	command := exec.Command(s.shell, flag, script)
+	command := exec.Command(s.shell, flag, definition.Command)
 	command.Dir = s.dir
+	if definition.Port > 0 {
+		// exec keeps the last value of a repeated variable, so this
+		// replaces any PORT inherited from Inline's own environment.
+		command.Env = append(os.Environ(), fmt.Sprintf("PORT=%d", definition.Port))
+	}
 	return command
 }
 

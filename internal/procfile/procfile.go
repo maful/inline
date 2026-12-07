@@ -12,6 +12,31 @@ type Process struct {
 	Name    string
 	Command string
 	Line    int
+	// Port is the value of $PORT for this process; 0 leaves the inherited
+	// environment alone.
+	Port int
+}
+
+// PortStep is the gap between the ports of consecutive Procfile entries.
+const PortStep = 100
+
+// AssignPorts gives each process base + PortStep * its Procfile position.
+// Call it on the full Procfile before Select, so skipping a process never
+// shifts the ports of the others.
+func AssignPorts(all []Process, base int) error {
+	if base < 1 || base > 65535 {
+		return fmt.Errorf("port %d out of range (1-65535)", base)
+	}
+	if len(all) == 0 {
+		return nil
+	}
+	if last := base + PortStep*(len(all)-1); last > 65535 {
+		return fmt.Errorf("port %d for %q is out of range (1-65535); use a lower base port", last, all[len(all)-1].Name)
+	}
+	for index := range all {
+		all[index].Port = base + PortStep*index
+	}
+	return nil
 }
 
 // Parse reads Procfile-compatible "name: command" entries.
